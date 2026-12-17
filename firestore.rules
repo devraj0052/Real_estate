@@ -1,0 +1,479 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default Deny Everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Hardened Primitives
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBootstrapSuperAdmin() {
+      return isVerifiedEmail()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'devrajchauhansvma@gmail.com';
+    }
+
+    function isSuperAdmin() {
+      return isBootstrapSuperAdmin() || (
+        isVerifiedEmail() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'super_admin'
+      );
+    }
+
+    function isAdmin() {
+      return isSuperAdmin() || (
+        isVerifiedEmail() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts == request.time;
+    }
+
+    function isNonEmptyString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // -------------------------------------------------------------------------
+    // Validation Blueprints (Anti-Update-Gap Helpers)
+    // -------------------------------------------------------------------------
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'agentStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'photoURL', 'provider',
+          'role', 'agentStatus', 'state', 'city', 'phone', 'reraLicense',
+          'createdAt', 'updatedAt', 'lastLoginAt'
+        ])
+        && isValidId(data.uid)
+        && isNonEmptyString(data.displayName, 1, 120)
+        && isNonEmptyString(data.email, 3, 180)
+        && data.role in ['buyer', 'seller', 'agent', 'admin', 'super_admin']
+        && data.agentStatus in ['none', 'pending', 'verified']
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && (!('provider' in data) || (data.provider is string && data.provider.size() <= 64))
+        && (!('state' in data) || (data.state is string && data.state.size() <= 80))
+        && (!('city' in data) || (data.city is string && data.city.size() <= 80))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 24))
+        && (!('reraLicense' in data) || (data.reraLicense is string && data.reraLicense.size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (!('lastLoginAt' in data) || data.lastLoginAt is timestamp);
+    }
+
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'grantedBy', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'role', 'grantedBy', 'createdAt'])
+        && isValidId(data.uid)
+        && isNonEmptyString(data.email, 3, 180)
+        && data.role in ['admin', 'super_admin']
+        && isNonEmptyString(data.grantedBy, 1, 128)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAgentProfile(data) {
+      return data.keys().hasAll(['uid', 'name', 'city', 'specialty', 'reraLicense', 'verified', 'activeListingsCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'name', 'state', 'city', 'specialty', 'reraLicense', 'bio', 'verified', 'activeListingsCount', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && isNonEmptyString(data.name, 2, 120)
+        && (!('state' in data) || isNonEmptyString(data.state, 2, 80))
+        && isNonEmptyString(data.city, 2, 80)
+        && isNonEmptyString(data.specialty, 2, 120)
+        && isNonEmptyString(data.reraLicense, 3, 64)
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 500))
+        && data.verified is bool
+        && data.activeListingsCount is int
+        && data.activeListingsCount >= 0
+        && data.activeListingsCount <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPropertyListing(data) {
+      return data.keys().hasAll([
+          'title', 'city', 'locality', 'intent', 'propertyType',
+          'priceINR', 'areaSqFt', 'bedrooms', 'bathrooms', 'reraId',
+          'status', 'featured', 'ownerId', 'ownerName', 'imageKey',
+          'description', 'highlights', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'state', 'city', 'locality', 'intent', 'propertyType',
+          'priceINR', 'areaSqFt', 'bedrooms', 'bathrooms', 'facing',
+          'possession', 'reraId', 'status', 'featured', 'tag',
+          'ownerId', 'ownerName', 'agentId', 'imageKey',
+          'description', 'highlights', 'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyString(data.title, 4, 140)
+        && (!('state' in data) || isNonEmptyString(data.state, 2, 80))
+        && isNonEmptyString(data.city, 2, 80)
+        && isNonEmptyString(data.locality, 2, 100)
+        && data.intent in ['buy', 'lease']
+        && isNonEmptyString(data.propertyType, 2, 60)
+        && (data.priceINR is int || data.priceINR is float) && data.priceINR > 0
+        && (data.areaSqFt is int || data.areaSqFt is float) && data.areaSqFt > 0
+        && data.bedrooms is int && data.bedrooms >= 0 && data.bedrooms <= 30
+        && data.bathrooms is int && data.bathrooms >= 0 && data.bathrooms <= 30
+        && (!('facing' in data) || (data.facing is string && data.facing.size() <= 40))
+        && (!('possession' in data) || (data.possession is string && data.possession.size() <= 60))
+        && isNonEmptyString(data.reraId, 4, 64)
+        && data.status in ['pending_review', 'published', 'sold', 'archived']
+        && data.featured is bool
+        && (!('tag' in data) || (data.tag is string && data.tag.size() <= 32))
+        && isValidId(data.ownerId)
+        && isNonEmptyString(data.ownerName, 1, 120)
+        && (!('agentId' in data) || (data.agentId is string && data.agentId.size() <= 128))
+        && isNonEmptyString(data.imageKey, 1, 80)
+        && isNonEmptyString(data.description, 10, 2000)
+        && data.highlights is list
+        && data.highlights.size() >= 1
+        && data.highlights.size() <= 8
+        && data.highlights[0] is string
+        && data.highlights[0].size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInquiry(data) {
+      return data.keys().hasAll([
+          'propertyId', 'propertyTitle', 'city', 'buyerId', 'buyerName',
+          'buyerEmail', 'sellerId', 'type', 'message', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'propertyId', 'propertyTitle', 'state', 'city', 'buyerId', 'buyerName',
+          'buyerEmail', 'sellerId', 'agentId', 'type', 'offerAmountINR',
+          'preferredDate', 'message', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.propertyId)
+        && isNonEmptyString(data.propertyTitle, 2, 140)
+        && (!('state' in data) || isNonEmptyString(data.state, 2, 80))
+        && isNonEmptyString(data.city, 2, 80)
+        && isValidId(data.buyerId)
+        && isNonEmptyString(data.buyerName, 1, 120)
+        && isNonEmptyString(data.buyerEmail, 3, 180)
+        && isValidId(data.sellerId)
+        && (!('agentId' in data) || (data.agentId is string && data.agentId.size() <= 128))
+        && data.type in ['viewing', 'offer']
+        && (!('offerAmountINR' in data) || ((data.offerAmountINR is int || data.offerAmountINR is float) && data.offerAmountINR > 0))
+        && (!('preferredDate' in data) || (data.preferredDate is string && data.preferredDate.size() <= 40))
+        && isNonEmptyString(data.message, 2, 1000)
+        && data.status in ['new', 'scheduled', 'accepted', 'declined']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavedProperty(data) {
+      return data.keys().hasAll(['userId', 'propertyId', 'savedAt'])
+        && data.keys().hasOnly(['userId', 'propertyId', 'savedAt'])
+        && isValidId(data.userId)
+        && isValidId(data.propertyId)
+        && data.savedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['actorId', 'actorEmail', 'actorRole', 'action', 'targetType', 'targetId', 'summary', 'createdAt'])
+        && data.keys().hasOnly(['actorId', 'actorEmail', 'actorRole', 'action', 'targetType', 'targetId', 'summary', 'createdAt'])
+        && isValidId(data.actorId)
+        && isNonEmptyString(data.actorEmail, 3, 180)
+        && data.actorRole in ['admin', 'super_admin']
+        && isNonEmptyString(data.action, 2, 80)
+        && data.targetType in ['property', 'user', 'agent', 'inquiry', 'property_type', 'location']
+        && isValidId(data.targetId)
+        && isNonEmptyString(data.summary, 2, 300)
+        && data.createdAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules
+    // -------------------------------------------------------------------------
+
+    // 1. /users/{userId} - Strictly PII-Isolated, Google Sign-In & Email/Password Safe
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isValidId(userId)
+        && isSignedIn()
+        && isValidUserProfile(incoming())
+        && incoming().uid == request.auth.uid
+        && userId == request.auth.uid
+        && isValidTimestamp(incoming().createdAt)
+        && isValidTimestamp(incoming().updatedAt)
+        && (
+          isBootstrapSuperAdmin() ||
+          (incoming().role in ['buyer', 'seller', 'agent'] && incoming().agentStatus in ['none', 'pending'])
+        );
+
+      allow update: if isValidId(userId)
+        && isSignedIn()
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().uid == userId
+        && (
+          incoming().email == existing().email ||
+          (request.auth.uid == userId && request.auth.token.email is string && incoming().email.lower() == request.auth.token.email.lower())
+        )
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+        && isValidTimestamp(incoming().updatedAt)
+        && (
+          // Tier 1: Bootstrap Super Admin syncing/elevating their own profile on sign-in
+          (
+            request.auth.uid == userId &&
+            isBootstrapSuperAdmin() &&
+            incoming().role == 'super_admin' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'email', 'photoURL', 'provider', 'role', 'agentStatus',
+              'state', 'city', 'phone', 'reraLicense', 'lastLoginAt', 'updatedAt'
+            ])
+          ) ||
+          // Tier 2: Super Admin managing any member's role and verification status
+          (
+            isSuperAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'agentStatus', 'updatedAt'])
+          ) ||
+          // Tier 3: Admin verifying agentStatus only (cannot alter roles)
+          (
+            isAdmin() &&
+            incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['agentStatus', 'updatedAt'])
+          ) ||
+          // Tier 4: Owner updating permitted profile fields (never self-escalating to admin/super_admin)
+          (
+            request.auth.uid == userId &&
+            !(incoming().role in ['admin', 'super_admin'] && incoming().role != existing().role) &&
+            (
+              // Branch 4a: Preserves existing role (including admin/super_admin/agent/seller/buyer) on login sync
+              (
+                incoming().role == existing().role &&
+                incoming().agentStatus == existing().agentStatus &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'displayName', 'email', 'photoURL', 'provider', 'state', 'city',
+                  'phone', 'reraLicense', 'lastLoginAt', 'updatedAt'
+                ])
+              ) ||
+              // Branch 4b: Basic user switching between buyer / seller / pending agent
+              (
+                incoming().role in ['buyer', 'seller', 'agent'] &&
+                existing().role in ['buyer', 'seller', 'agent'] &&
+                incoming().agentStatus == (incoming().role == 'agent' ? (existing().agentStatus == 'verified' ? 'verified' : 'pending') : 'none') &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'displayName', 'email', 'photoURL', 'provider', 'state', 'city',
+                  'phone', 'reraLicense', 'role', 'agentStatus', 'lastLoginAt', 'updatedAt'
+                ])
+              )
+            )
+          )
+        );
+
+      allow delete: if isValidId(userId) && isSuperAdmin();
+    }
+
+    // 2. /admins/{userId} - Trusted RBAC Registry
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isValidId(userId)
+        && isSuperAdmin()
+        && isValidAdminRecord(incoming())
+        && incoming().uid == userId
+        && isValidTimestamp(incoming().createdAt);
+
+      allow update: if isValidId(userId)
+        && isSuperAdmin()
+        && isValidAdminRecord(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'email', 'grantedBy']);
+
+      allow delete: if isValidId(userId) && isSuperAdmin() && userId != request.auth.uid;
+    }
+
+    // 3. /agents/{agentId} - Publicly Discoverable Verified Advisors
+    match /agents/{agentId} {
+      allow get: if isValidId(agentId) && (
+        existing().verified == true ||
+        isAdmin() ||
+        (isSignedIn() && agentId == request.auth.uid)
+      );
+      allow list: if resource.data.verified == true || isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+
+      allow create: if isValidId(agentId)
+        && isSignedIn()
+        && isValidAgentProfile(incoming())
+        && incoming().uid == agentId
+        && isValidTimestamp(incoming().createdAt)
+        && isValidTimestamp(incoming().updatedAt)
+        && (
+          isAdmin() ||
+          (agentId == request.auth.uid && incoming().verified == false && incoming().activeListingsCount == 0)
+        );
+
+      allow update: if isValidId(agentId)
+        && isSignedIn()
+        && isValidAgentProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && isValidTimestamp(incoming().updatedAt)
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'state', 'city', 'specialty', 'reraLicense', 'bio', 'verified', 'activeListingsCount', 'updatedAt'])) ||
+          (
+            agentId == request.auth.uid &&
+            incoming().verified == existing().verified &&
+            incoming().activeListingsCount == existing().activeListingsCount &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'state', 'city', 'specialty', 'reraLicense', 'bio', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(agentId) && isAdmin();
+    }
+
+    // 4. /properties/{propertyId} - Marketplace Listings
+    match /properties/{propertyId} {
+      allow get: if isValidId(propertyId) && (
+        existing().status == 'published' ||
+        isAdmin() ||
+        (isSignedIn() && (existing().ownerId == request.auth.uid || existing().agentId == request.auth.uid))
+      );
+
+      allow list: if resource.data.status == 'published' ||
+        isAdmin() ||
+        (isSignedIn() && (resource.data.ownerId == request.auth.uid || resource.data.agentId == request.auth.uid));
+
+      allow create: if isValidId(propertyId)
+        && isSignedIn()
+        && isValidPropertyListing(incoming())
+        && incoming().ownerId == request.auth.uid
+        && isValidTimestamp(incoming().createdAt)
+        && isValidTimestamp(incoming().updatedAt)
+        && (
+          isAdmin() ||
+          (incoming().status == 'pending_review' && incoming().featured == false)
+        );
+
+      allow update: if isValidId(propertyId)
+        && isSignedIn()
+        && isValidPropertyListing(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && isValidTimestamp(incoming().updatedAt)
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'state', 'city', 'locality', 'intent', 'propertyType', 'priceINR', 'areaSqFt',
+            'bedrooms', 'bathrooms', 'facing', 'possession', 'reraId', 'status',
+            'featured', 'tag', 'agentId', 'imageKey', 'description', 'highlights', 'updatedAt'
+          ])) ||
+          (
+            existing().ownerId == request.auth.uid &&
+            existing().status != 'archived' &&
+            incoming().featured == existing().featured &&
+            (incoming().status == existing().status || (existing().status == 'published' && incoming().status in ['sold', 'archived'])) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'state', 'city', 'locality', 'intent', 'propertyType', 'priceINR', 'areaSqFt',
+              'bedrooms', 'bathrooms', 'facing', 'possession', 'reraId', 'status',
+              'imageKey', 'description', 'highlights', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(propertyId) && isSignedIn() && (isAdmin() || existing().ownerId == request.auth.uid);
+    }
+
+    // 5. /inquiries/{inquiryId} - Viewings & Offers
+    match /inquiries/{inquiryId} {
+      allow get: if isValidId(inquiryId) && isSignedIn() && (
+        existing().buyerId == request.auth.uid ||
+        existing().sellerId == request.auth.uid ||
+        existing().agentId == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow list: if isSignedIn() && (
+        resource.data.buyerId == request.auth.uid ||
+        resource.data.sellerId == request.auth.uid ||
+        resource.data.agentId == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isValidId(inquiryId)
+        && isSignedIn()
+        && isValidInquiry(incoming())
+        && incoming().buyerId == request.auth.uid
+        && incoming().status == 'new'
+        && isValidTimestamp(incoming().createdAt)
+        && isValidTimestamp(incoming().updatedAt)
+        && exists(/databases/$(database)/documents/properties/$(incoming().propertyId));
+
+      allow update: if isValidId(inquiryId)
+        && isSignedIn()
+        && isValidInquiry(incoming())
+        && incoming().propertyId == existing().propertyId
+        && incoming().buyerId == existing().buyerId
+        && incoming().sellerId == existing().sellerId
+        && incoming().createdAt == existing().createdAt
+        && isValidTimestamp(incoming().updatedAt)
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'agentId', 'preferredDate', 'updatedAt'])) ||
+          (
+            (existing().sellerId == request.auth.uid || existing().agentId == request.auth.uid) &&
+            !(existing().status in ['accepted', 'declined']) &&
+            incoming().status in ['scheduled', 'accepted', 'declined'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(inquiryId) && isAdmin();
+    }
+
+    // 6. /savedProperties/{savedId} - Buyer Bookmarks
+    match /savedProperties/{savedId} {
+      allow get: if isValidId(savedId) && isSignedIn() && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+
+      allow create: if isValidId(savedId)
+        && isSignedIn()
+        && isValidSavedProperty(incoming())
+        && incoming().userId == request.auth.uid
+        && savedId == request.auth.uid + '_' + incoming().propertyId
+        && isValidTimestamp(incoming().savedAt)
+        && exists(/databases/$(database)/documents/properties/$(incoming().propertyId));
+
+      allow delete: if isValidId(savedId) && isSignedIn() && existing().userId == request.auth.uid;
+    }
+
+    // 7. /auditLogs/{logId} - Immutable Admin Audit Log
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isValidId(logId)
+        && isAdmin()
+        && isValidAuditLog(incoming())
+        && incoming().actorId == request.auth.uid
+        && isValidTimestamp(incoming().createdAt);
+    }
+  }
+}

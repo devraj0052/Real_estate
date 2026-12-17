@@ -1,0 +1,6 @@
+{
+  "name": "NESTIVA",
+  "description": "Independent Gujarat Real Estate Buy & Sell Marketplace — Curated luxury villas, penthouses, residences, and commercial spaces across Ahmedabad, Surat, Vadodara, Gandhinagar, and Rajkot.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
